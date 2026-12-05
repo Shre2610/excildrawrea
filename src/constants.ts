@@ -60,6 +60,14 @@ export const DEFAULT_ELEMENT_OPTIONS: ElementOptions = {
   textAlign: 'left',
 };
 
+export const TABLET_GESTURES = [
+  { gesture: 'Pinch (2 fingers)', desc: 'Zoom in and out around pinch center' },
+  { gesture: 'Drag (2 fingers)', desc: 'Pan across the infinite canvas' },
+  { gesture: 'Double-tap text / note', desc: 'Edit text inline with on-screen keyboard' },
+  { gesture: 'Double-tap empty space', desc: 'Create text when Selection tool is active' },
+  { gesture: 'Pen-only mode (Palm Rejection)', desc: 'Stylus draws while single finger pans safely' },
+];
+
 export const SHORTCUTS = [
   { tool: 'Selection', key: 'V or 1', desc: 'Select, move, resize, rotate' },
   { tool: 'Rectangle', key: 'R or 2', desc: 'Draw a rectangle' },

@@ -3,6 +3,7 @@ import type { ElementType } from '../types';
 import {
   Lock,
   Unlock,
+  PenTool,
   Hand,
   MousePointer2,
   Square,
@@ -21,6 +22,8 @@ interface ToolbarProps {
   setTool: (tool: ElementType) => void;
   isToolLocked: boolean;
   setIsToolLocked: (locked: boolean | ((prev: boolean) => boolean)) => void;
+  penOnlyMode: boolean;
+  setPenOnlyMode: (enabled: boolean | ((prev: boolean) => boolean)) => void;
 }
 
 interface ToolButtonConfig {
@@ -35,6 +38,8 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   setTool,
   isToolLocked,
   setIsToolLocked,
+  penOnlyMode,
+  setPenOnlyMode,
 }) => {
   const tools: ToolButtonConfig[] = [
     {
@@ -106,17 +111,22 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   ];
 
   return (
-    <div className="fixed top-4 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 p-1 bg-white dark:bg-[#232329] border border-gray-200 dark:border-gray-700/60 rounded-xl shadow-lg backdrop-blur-md">
+    <div
+      role="region"
+      aria-label="Shapes"
+      className="fixed z-20 bottom-3 left-1/2 -translate-x-1/2 md:bottom-auto md:top-4 max-w-[calc(100vw-1.5rem)] md:max-w-[calc(100vw-9rem)] mb-[env(safe-area-inset-bottom)] flex items-center gap-0.5 md:gap-1 p-1 bg-white/95 dark:bg-[#232329]/95 border border-gray-200 dark:border-gray-700/60 rounded-xl shadow-lg backdrop-blur-md overflow-x-auto no-scrollbar"
+    >
       {/* Lock Button */}
       <button
         type="button"
         onClick={() => setIsToolLocked((prev) => !prev)}
+        aria-pressed={isToolLocked}
         title={
           isToolLocked
             ? 'Keep selected tool active after drawing — Click to unlock'
             : 'Keep selected tool active after drawing — Q'
         }
-        className={`relative p-2 rounded-lg transition-colors flex items-center justify-center ${
+        className={`relative shrink-0 min-w-[38px] min-h-[38px] p-2 rounded-lg transition-colors flex items-center justify-center ${
           isToolLocked
             ? 'bg-[#ececfc] dark:bg-[#343541] text-[#6965db]'
             : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'
@@ -129,7 +139,26 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         )}
       </button>
 
-      <div className="w-[1px] h-6 bg-gray-200 dark:bg-gray-700 mx-0.5" />
+      {/* Stylus / Palm Rejection Mode Toggle */}
+      <button
+        type="button"
+        onClick={() => setPenOnlyMode((prev) => !prev)}
+        aria-pressed={penOnlyMode}
+        title={
+          penOnlyMode
+            ? 'Palm rejection ON (stylus draws, finger pans) — Tap to disable'
+            : 'Enable palm rejection (stylus draws, finger pans)'
+        }
+        className={`relative shrink-0 min-w-[38px] min-h-[38px] p-2 rounded-lg transition-colors flex items-center justify-center ${
+          penOnlyMode
+            ? 'bg-[#ececfc] dark:bg-[#343541] text-[#6965db]'
+            : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'
+        }`}
+      >
+        <PenTool size={16} strokeWidth={penOnlyMode ? 2.25 : 1.75} />
+      </button>
+
+      <div className="shrink-0 w-[1px] h-6 bg-gray-200 dark:bg-gray-700 mx-0.5" />
 
       {/* Main Tools */}
       {tools.map((item) => {
@@ -139,15 +168,17 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             key={item.type}
             type="button"
             onClick={() => setTool(item.type)}
+            aria-pressed={isActive}
+            aria-label={item.title}
             title={item.title}
-            className={`relative p-2 rounded-lg transition-colors flex items-center justify-center group ${
+            className={`relative shrink-0 min-w-[38px] min-h-[38px] p-2 rounded-lg transition-colors flex items-center justify-center group ${
               isActive
                 ? 'bg-[#ececfc] dark:bg-[#343541] text-[#6965db]'
                 : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'
             }`}
           >
             {item.icon}
-            <span className="absolute bottom-0.5 right-1 text-[9px] font-mono text-gray-400 group-hover:text-gray-600 dark:group-hover:text-gray-200 pointer-events-none select-none">
+            <span className="hidden lg:block absolute bottom-0.5 right-1 text-[9px] font-mono text-gray-400 group-hover:text-gray-600 dark:group-hover:text-gray-200 pointer-events-none select-none">
               {item.keybinding}
             </span>
           </button>

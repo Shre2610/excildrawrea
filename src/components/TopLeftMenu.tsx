@@ -9,6 +9,8 @@ import {
   Trash2,
   HelpCircle,
   FileCode,
+  PenTool,
+  Maximize2,
 } from 'lucide-react';
 import { CANVAS_BG_COLORS } from '../constants';
 
@@ -17,11 +19,14 @@ interface TopLeftMenuProps {
   setTheme: (theme: 'light' | 'dark') => void;
   grid: boolean;
   setGrid: (grid: boolean | ((prev: boolean) => boolean)) => void;
+  penOnlyMode: boolean;
+  setPenOnlyMode: (enabled: boolean | ((prev: boolean) => boolean)) => void;
   canvasBgColor: string;
   setCanvasBgColor: (color: string) => void;
   onOpenFile: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onExportImage: () => void;
   onExportJSON: () => void;
+  onZoomToFit: () => void;
   onClearCanvas: () => void;
   onOpenHelp: () => void;
 }
@@ -31,11 +36,14 @@ export const TopLeftMenu: React.FC<TopLeftMenuProps> = ({
   setTheme,
   grid,
   setGrid,
+  penOnlyMode,
+  setPenOnlyMode,
   canvasBgColor,
   setCanvasBgColor,
   onOpenFile,
   onExportImage,
   onExportJSON,
+  onZoomToFit,
   onClearCanvas,
   onOpenHelp,
 }) => {
@@ -44,16 +52,16 @@ export const TopLeftMenu: React.FC<TopLeftMenuProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
+    function handleClickOutside(event: PointerEvent) {
       if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
         setIsOpen(false);
       }
     }
     if (isOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
+      document.addEventListener('pointerdown', handleClickOutside);
     }
     return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('pointerdown', handleClickOutside);
     };
   }, [isOpen]);
 
@@ -77,26 +85,27 @@ export const TopLeftMenu: React.FC<TopLeftMenuProps> = ({
       <button
         type="button"
         onClick={() => setIsOpen(!isOpen)}
+        aria-label="Main menu"
         title="Main menu"
-        className="p-2.5 bg-white dark:bg-[#232329] border border-gray-200 dark:border-gray-700/60 rounded-xl shadow-md hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 transition-colors flex items-center justify-center"
+        className="p-2.5 bg-white/95 dark:bg-[#232329]/95 backdrop-blur-md border border-gray-200 dark:border-gray-700/60 rounded-xl shadow-md hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 transition-colors flex items-center justify-center"
       >
         <Menu size={18} strokeWidth={2} />
       </button>
 
       {/* Dropdown Menu */}
       {isOpen && (
-        <div className="absolute top-12 left-0 w-64 bg-white dark:bg-[#232329] border border-gray-200 dark:border-gray-700/60 rounded-xl shadow-2xl p-2 text-sm text-gray-800 dark:text-gray-200 z-50 animate-in fade-in zoom-in-95 duration-100">
+        <div className="absolute top-12 left-0 w-68 max-h-[calc(100dvh-5rem)] overflow-y-auto custom-scrollbar bg-white dark:bg-[#232329] border border-gray-200 dark:border-gray-700/60 rounded-xl shadow-2xl p-2 text-sm text-gray-800 dark:text-gray-200 z-50 animate-in fade-in zoom-in-95 duration-100">
           {/* Open File */}
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="w-full px-3 py-2 rounded-lg flex items-center justify-between hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors text-left"
+            className="w-full px-3 py-2.5 rounded-lg flex items-center justify-between hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors text-left"
           >
             <div className="flex items-center gap-2.5">
               <FolderOpen size={16} className="text-gray-500" />
               <span>Open</span>
             </div>
-            <span className="text-xs text-gray-400 font-mono">Ctrl+O</span>
+            <span className="hidden lg:inline text-xs text-gray-400 font-mono">Ctrl+O</span>
           </button>
 
           {/* Export to Image */}
@@ -106,13 +115,13 @@ export const TopLeftMenu: React.FC<TopLeftMenuProps> = ({
               onExportImage();
               setIsOpen(false);
             }}
-            className="w-full px-3 py-2 rounded-lg flex items-center justify-between hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors text-left"
+            className="w-full px-3 py-2.5 rounded-lg flex items-center justify-between hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors text-left"
           >
             <div className="flex items-center gap-2.5">
               <ImageIcon size={16} className="text-gray-500" />
               <span>Export image...</span>
             </div>
-            <span className="text-xs text-gray-400 font-mono">Ctrl+Shift+E</span>
+            <span className="hidden lg:inline text-xs text-gray-400 font-mono">Ctrl+Shift+E</span>
           </button>
 
           {/* Save Excalidraw file */}
@@ -122,13 +131,28 @@ export const TopLeftMenu: React.FC<TopLeftMenuProps> = ({
               onExportJSON();
               setIsOpen(false);
             }}
-            className="w-full px-3 py-2 rounded-lg flex items-center justify-between hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors text-left"
+            className="w-full px-3 py-2.5 rounded-lg flex items-center justify-between hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors text-left"
           >
             <div className="flex items-center gap-2.5">
               <FileCode size={16} className="text-gray-500" />
               <span>Save to file</span>
             </div>
-            <span className="text-xs text-gray-400 font-mono">Ctrl+S</span>
+            <span className="hidden lg:inline text-xs text-gray-400 font-mono">Ctrl+S</span>
+          </button>
+
+          {/* Zoom to fit */}
+          <button
+            type="button"
+            onClick={() => {
+              onZoomToFit();
+              setIsOpen(false);
+            }}
+            className="w-full px-3 py-2.5 rounded-lg flex items-center justify-between hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors text-left"
+          >
+            <div className="flex items-center gap-2.5">
+              <Maximize2 size={16} className="text-gray-500" />
+              <span>Zoom to fit</span>
+            </div>
           </button>
 
           <div className="my-1.5 h-[1px] bg-gray-100 dark:bg-gray-800" />
@@ -145,7 +169,7 @@ export const TopLeftMenu: React.FC<TopLeftMenuProps> = ({
                   type="button"
                   onClick={() => setCanvasBgColor(color)}
                   style={{ backgroundColor: color }}
-                  className={`w-6 h-6 rounded-md border transition-transform hover:scale-110 ${
+                  className={`w-7 h-7 lg:w-6 lg:h-6 rounded-md border transition-transform hover:scale-110 ${
                     canvasBgColor === color
                       ? 'ring-2 ring-[#6965db] ring-offset-1 border-white dark:border-gray-900'
                       : 'border-gray-300 dark:border-gray-600'
@@ -157,11 +181,32 @@ export const TopLeftMenu: React.FC<TopLeftMenuProps> = ({
 
           <div className="my-1.5 h-[1px] bg-gray-100 dark:bg-gray-800" />
 
+          {/* Stylus Palm Rejection Toggle */}
+          <button
+            type="button"
+            onClick={() => setPenOnlyMode((prev) => !prev)}
+            className="w-full px-3 py-2.5 rounded-lg flex items-center justify-between hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors text-left"
+          >
+            <div className="flex items-center gap-2.5">
+              <PenTool size={16} className="text-gray-500" />
+              <span>Pen-only mode</span>
+            </div>
+            <span
+              className={`text-xs px-2 py-0.5 rounded-full font-medium ${
+                penOnlyMode
+                  ? 'bg-[#ececfc] dark:bg-[#343541] text-[#6965db]'
+                  : 'text-gray-400'
+              }`}
+            >
+              {penOnlyMode ? 'On' : 'Off'}
+            </span>
+          </button>
+
           {/* Grid Toggle */}
           <button
             type="button"
             onClick={() => setGrid((prev) => !prev)}
-            className="w-full px-3 py-2 rounded-lg flex items-center justify-between hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors text-left"
+            className="w-full px-3 py-2.5 rounded-lg flex items-center justify-between hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors text-left"
           >
             <div className="flex items-center gap-2.5">
               <Grid size={16} className="text-gray-500" />
@@ -186,7 +231,7 @@ export const TopLeftMenu: React.FC<TopLeftMenuProps> = ({
               setTheme(next);
               setCanvasBgColor(next === 'dark' ? '#121212' : '#ffffff');
             }}
-            className="w-full px-3 py-2 rounded-lg flex items-center justify-between hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors text-left"
+            className="w-full px-3 py-2.5 rounded-lg flex items-center justify-between hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors text-left"
           >
             <div className="flex items-center gap-2.5">
               {theme === 'dark' ? (
@@ -206,13 +251,13 @@ export const TopLeftMenu: React.FC<TopLeftMenuProps> = ({
               onOpenHelp();
               setIsOpen(false);
             }}
-            className="w-full px-3 py-2 rounded-lg flex items-center justify-between hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors text-left"
+            className="w-full px-3 py-2.5 rounded-lg flex items-center justify-between hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors text-left"
           >
             <div className="flex items-center gap-2.5">
               <HelpCircle size={16} className="text-gray-500" />
-              <span>Help & shortcuts</span>
+              <span>Help & gestures</span>
             </div>
-            <span className="text-xs text-gray-400 font-mono">?</span>
+            <span className="hidden lg:inline text-xs text-gray-400 font-mono">?</span>
           </button>
 
           <div className="my-1.5 h-[1px] bg-gray-100 dark:bg-gray-800" />
@@ -224,7 +269,7 @@ export const TopLeftMenu: React.FC<TopLeftMenuProps> = ({
               onClearCanvas();
               setIsOpen(false);
             }}
-            className="w-full px-3 py-2 rounded-lg flex items-center gap-2.5 hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400 transition-colors text-left"
+            className="w-full px-3 py-2.5 rounded-lg flex items-center gap-2.5 hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400 transition-colors text-left"
           >
             <Trash2 size={16} />
             <span>Reset the canvas</span>

@@ -38,6 +38,40 @@ export function rotatePoint(
 }
 
 export function getElementBounds(element: ExcalidrawElement): SelectionBounds {
+  if (
+    element.type === 'freedraw' &&
+    element.points &&
+    element.points.length > 0 &&
+    element.width === 0 &&
+    element.height === 0
+  ) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const p of element.points) {
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
+    }
+    const x = element.x + minX;
+    const y = element.y + minY;
+    const width = Math.max(1, maxX - minX);
+    const height = Math.max(1, maxY - minY);
+    return {
+      minX: x,
+      minY: y,
+      maxX: x + width,
+      maxY: y + height,
+      width,
+      height,
+      centerX: x + width / 2,
+      centerY: y + height / 2,
+      angle: element.angle,
+    };
+  }
+
   const x = element.width < 0 ? element.x + element.width : element.x;
   const y = element.height < 0 ? element.y + element.height : element.y;
   const width = Math.abs(element.width);
@@ -206,9 +240,10 @@ export function getTransformHandleAtPoint(
   py: number,
   bounds: SelectionBounds,
   angle = 0,
-  zoom = 1
+  zoom = 1,
+  isTouch = false
 ): TransformHandleType | null {
-  const handleSize = 12 / zoom;
+  const handleSize = (isTouch ? 24 : 13) / zoom;
   const padding = 4;
   const x = bounds.minX - padding;
   const y = bounds.minY - padding;

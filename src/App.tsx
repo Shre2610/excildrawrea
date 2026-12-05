@@ -13,11 +13,13 @@ import { BottomLeftControls } from './components/BottomLeftControls';
 import { HelpModal } from './components/HelpModal';
 import { ExportModal } from './components/ExportModal';
 import { WelcomeScreen } from './components/WelcomeScreen';
+import { getCommonBounds } from './utils/collision';
 import { loadFromJSON, exportToJSON } from './utils/export';
 
 const STORAGE_KEY = 'excalidraw_elements_v1';
 const STORAGE_THEME_KEY = 'excalidraw_theme_v1';
 const STORAGE_BG_KEY = 'excalidraw_canvas_bg_v1';
+const STORAGE_PEN_KEY = 'excalidraw_pen_only_v1';
 
 export function App() {
   // Elements state
@@ -37,9 +39,13 @@ export function App() {
   // App tool and view state
   const [tool, setTool] = useState<ElementType>('selection');
   const [isToolLocked, setIsToolLocked] = useState<boolean>(false);
+  const [penOnlyMode, setPenOnlyMode] = useState<boolean>(() => {
+    return localStorage.getItem(STORAGE_PEN_KEY) === 'true';
+  });
   const [selectedElementIds, setSelectedElementIds] = useState<string[]>([]);
   const [zoom, setZoom] = useState<number>(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isPropertiesCompactOpen, setIsPropertiesCompactOpen] = useState<boolean>(false);
 
   // Theme & Grid
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -86,6 +92,10 @@ export function App() {
     localStorage.setItem(STORAGE_BG_KEY, canvasBgColor);
   }, [canvasBgColor]);
 
+  useEffect(() => {
+    localStorage.setItem(STORAGE_PEN_KEY, String(penOnlyMode));
+  }, [penOnlyMode]);
+
   // Push to history
   const pushHistory = useCallback(
     (newElements: ExcalidrawElement[]) => {
@@ -122,6 +132,24 @@ export function App() {
   const selectedElements = elements.filter(
     (el) => selectedElementIds.includes(el.id) && !el.isDeleted
   );
+
+  // Sync displayed options with single selected element so compact swatches reflect it
+  const displayedOptions: ElementOptions =
+    selectedElements.length === 1
+      ? {
+          strokeColor: selectedElements[0].strokeColor,
+          backgroundColor: selectedElements[0].backgroundColor,
+          fillStyle: selectedElements[0].fillStyle,
+          strokeWidth: selectedElements[0].strokeWidth,
+          strokeStyle: selectedElements[0].strokeStyle,
+          roughness: selectedElements[0].roughness,
+          roundness: selectedElements[0].roundness,
+          opacity: selectedElements[0].opacity,
+          fontSize: selectedElements[0].fontSize ?? elementOptions.fontSize,
+          fontFamily: selectedElements[0].fontFamily ?? elementOptions.fontFamily,
+          textAlign: selectedElements[0].textAlign ?? elementOptions.textAlign,
+        }
+      : elementOptions;
 
   // Update options from PropertiesPanel
   const handleChangeOptions = useCallback(
@@ -227,7 +255,7 @@ export function App() {
     const updated = [...elements, ...duplicatedElements];
     setElements(updated);
     setSelectedElementIds(newSelectedIds);
-    pushHistory(updated);
+    pushHistory(updated.filter((el) => !el.isDeleted));
   }, [selectedElementIds, elements, pushHistory]);
 
   // Delete
@@ -245,6 +273,31 @@ export function App() {
     setSelectedElementIds([]);
     pushHistory(updated.filter((el) => !el.isDeleted));
   }, [selectedElementIds, elements, pushHistory]);
+
+  // Zoom to fit all elements on screen
+  const handleZoomToFit = useCallback(() => {
+    const active = elements.filter((el) => !el.isDeleted);
+    if (active.length === 0) {
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+      return;
+    }
+    const bounds = getCommonBounds(active);
+    if (!bounds) return;
+
+    const padding = 80;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const scaleX = (vw - padding * 2) / Math.max(bounds.width, 40);
+    const scaleY = (vh - padding * 2) / Math.max(bounds.height, 40);
+    const nextZoom = Math.min(Math.max(0.1, Math.min(scaleX, scaleY)), 2);
+
+    setZoom(nextZoom);
+    setPan({
+      x: vw / 2 - bounds.centerX * nextZoom,
+      y: vh / 2 - bounds.centerY * nextZoom,
+    });
+  }, [elements]);
 
   // Clear Canvas
   const handleClearCanvas = useCallback(() => {
@@ -438,7 +491,7 @@ export function App() {
 
   return (
     <div
-      className={`relative w-screen h-screen overflow-hidden ${
+      className={`relative w-screen h-dvh overflow-hidden ${
         theme === 'dark' ? 'dark' : ''
       }`}
     >
@@ -448,31 +501,39 @@ export function App() {
         setTheme={setTheme}
         grid={grid}
         setGrid={setGrid}
+        penOnlyMode={penOnlyMode}
+        setPenOnlyMode={setPenOnlyMode}
         canvasBgColor={canvasBgColor}
         setCanvasBgColor={setCanvasBgColor}
         onOpenFile={handleOpenFile}
         onExportImage={() => setIsExportOpen(true)}
         onExportJSON={() => exportToJSON(elements, canvasBgColor, 'drawing.excalidraw')}
+        onZoomToFit={handleZoomToFit}
         onClearCanvas={handleClearCanvas}
         onOpenHelp={() => setIsHelpOpen(true)}
       />
 
-      {/* Top Toolbar */}
+      {/* Responsive Toolbar (Top on tablet/desktop >= 768px, Bottom on compact < 768px) */}
       <Toolbar
         tool={tool}
         setTool={setTool}
         isToolLocked={isToolLocked}
         setIsToolLocked={setIsToolLocked}
+        penOnlyMode={penOnlyMode}
+        setPenOnlyMode={setPenOnlyMode}
       />
 
-      {/* Left Properties Panel */}
+      {/* Properties Panel (Full side panel >= 1024px, Compact 3-button pill + popover < 1024px) */}
       <PropertiesPanel
-        options={elementOptions}
+        tool={tool}
+        options={displayedOptions}
         onChangeOptions={handleChangeOptions}
         selectedElements={selectedElements}
         onLayerAction={handleLayerAction}
         onDuplicate={handleDuplicate}
         onDelete={handleDelete}
+        isCompactOpen={isPropertiesCompactOpen}
+        setIsCompactOpen={setIsPropertiesCompactOpen}
       />
 
       {/* Interactive Canvas */}
@@ -482,6 +543,7 @@ export function App() {
         tool={tool}
         setTool={setTool}
         isToolLocked={isToolLocked}
+        penOnlyMode={penOnlyMode}
         selectedElementIds={selectedElementIds}
         setSelectedElementIds={setSelectedElementIds}
         zoom={zoom}
@@ -493,9 +555,10 @@ export function App() {
         canvasBgColor={canvasBgColor}
         elementOptions={elementOptions}
         pushHistory={pushHistory}
+        onCanvasInteract={() => setIsPropertiesCompactOpen(false)}
       />
 
-      {/* Bottom Left Controls */}
+      {/* Bottom Controls (Zoom, Fit, Undo/Redo, Quick Selection Actions on Tablet) */}
       <BottomLeftControls
         zoom={zoom}
         onZoomIn={() => setZoom((prev) => Math.min(5, prev * 1.15))}
@@ -504,10 +567,14 @@ export function App() {
           setZoom(1);
           setPan({ x: 0, y: 0 });
         }}
+        onZoomToFit={handleZoomToFit}
         canUndo={historyIndex > 0}
         canRedo={historyIndex < history.length - 1}
         onUndo={handleUndo}
         onRedo={handleRedo}
+        hasSelection={selectedElements.length > 0}
+        onDuplicate={handleDuplicate}
+        onDelete={handleDelete}
       />
 
       {/* Welcome Screen on Empty Canvas */}

@@ -25,6 +25,7 @@ interface CanvasProps {
   tool: ElementType;
   setTool: (tool: ElementType) => void;
   isToolLocked: boolean;
+  penOnlyMode: boolean;
   selectedElementIds: string[];
   setSelectedElementIds: (ids: string[]) => void;
   zoom: number;
@@ -36,6 +37,7 @@ interface CanvasProps {
   canvasBgColor: string;
   elementOptions: ElementOptions;
   pushHistory: (newElements: ExcalidrawElement[]) => void;
+  onCanvasInteract?: () => void;
 }
 
 type ActionMode =
@@ -46,7 +48,14 @@ type ActionMode =
   | 'rotating'
   | 'selecting'
   | 'panning'
+  | 'pinch-pan'
   | 'erasing';
+
+interface ActivePointer {
+  sx: number;
+  sy: number;
+  pointerType: string;
+}
 
 export const Canvas: React.FC<CanvasProps> = ({
   elements,
@@ -54,6 +63,7 @@ export const Canvas: React.FC<CanvasProps> = ({
   tool,
   setTool,
   isToolLocked,
+  penOnlyMode,
   selectedElementIds,
   setSelectedElementIds,
   zoom,
@@ -65,9 +75,21 @@ export const Canvas: React.FC<CanvasProps> = ({
   canvasBgColor,
   elementOptions,
   pushHistory,
+  onCanvasInteract,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+
+  // Viewport size tracking (handles tablet orientation & split-screen resize)
+  const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1024,
+    height: typeof window !== 'undefined' ? window.innerHeight : 768,
+  }));
+
+  // Track whether user is interacting via touch for larger selection handles
+  const [isTouchInput, setIsTouchInput] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(pointer: coarse)').matches : false
+  );
 
   // Interaction State
   const [actionMode, setActionMode] = useState<ActionMode>('none');
@@ -94,6 +116,61 @@ export const Canvas: React.FC<CanvasProps> = ({
   });
   const initialElementsRef = useRef<ExcalidrawElement[]>([]);
   const isSpacePressedRef = useRef<boolean>(false);
+
+  // Latest state refs for accurate synchronous history & multi-touch math
+  const latestElementsRef = useRef<ExcalidrawElement[]>(elements);
+  const zoomRef = useRef<number>(zoom);
+  const panRef = useRef<{ x: number; y: number }>(pan);
+
+  useEffect(() => {
+    latestElementsRef.current = elements;
+  }, [elements]);
+
+  useEffect(() => {
+    zoomRef.current = zoom;
+  }, [zoom]);
+
+  useEffect(() => {
+    panRef.current = pan;
+  }, [pan]);
+
+  // Multi-touch pinch & pan tracking
+  const activePointersRef = useRef<Map<number, ActivePointer>>(new Map());
+  const pinchStateRef = useRef<{
+    prevDist: number;
+    prevMidX: number;
+    prevMidY: number;
+  } | null>(null);
+
+  // Double-tap tracking for touch text editing
+  const lastTapRef = useRef<{ time: number; sx: number; sy: number } | null>(null);
+
+  // Listen to window resize / tablet orientation change
+  useEffect(() => {
+    const updateSize = () => {
+      setViewportSize({
+        width: window.innerWidth,
+        height: window.innerHeight,
+      });
+    };
+
+    window.addEventListener('resize', updateSize);
+    window.visualViewport?.addEventListener('resize', updateSize);
+    return () => {
+      window.removeEventListener('resize', updateSize);
+      window.visualViewport?.removeEventListener('resize', updateSize);
+    };
+  }, []);
+
+  // Focus textarea reliably on touch & desktop when inline editing starts
+  useEffect(() => {
+    if (editingElementId && textareaRef.current) {
+      const el = textareaRef.current;
+      el.focus();
+      const len = el.value.length;
+      el.setSelectionRange(len, len);
+    }
+  }, [editingElementId]);
 
   // Convert screen coordinates to world coordinates
   const screenToWorld = useCallback(
@@ -133,8 +210,8 @@ export const Canvas: React.FC<CanvasProps> = ({
 
     // Handle high DPI display
     const dpr = window.devicePixelRatio || 1;
-    const width = window.innerWidth;
-    const height = window.innerHeight;
+    const width = viewportSize.width;
+    const height = viewportSize.height;
 
     canvas.width = width * dpr;
     canvas.height = height * dpr;
@@ -169,7 +246,7 @@ export const Canvas: React.FC<CanvasProps> = ({
     if (selectedElements.length > 0 && selectionBounds && actionMode !== 'erasing') {
       const isSingle = selectedElements.length === 1;
       const angle = isSingle ? selectedElements[0].angle : 0;
-      renderSelectionBox(ctx, selectionBounds, isSingle, angle);
+      renderSelectionBox(ctx, selectionBounds, isSingle, angle, isTouchInput);
     }
 
     ctx.restore();
@@ -186,7 +263,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       const { sx, sy } = currentPointerRef.current;
       ctx.save();
       ctx.beginPath();
-      ctx.arc(sx, sy, 12, 0, Math.PI * 2);
+      ctx.arc(sx, sy, isTouchInput ? 18 : 12, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(239, 68, 68, 0.25)';
       ctx.strokeStyle = '#ef4444';
       ctx.lineWidth = 1.5;
@@ -205,28 +282,190 @@ export const Canvas: React.FC<CanvasProps> = ({
     selectionBounds,
     actionMode,
     editingElementId,
+    viewportSize,
+    isTouchInput,
   ]);
+
+  // Start inline text editing
+  const startTextEditing = useCallback(
+    (wx: number, wy: number) => {
+      const newElement: ExcalidrawElement = {
+        id: `el_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        type: 'text',
+        x: wx,
+        y: wy,
+        width: 120,
+        height: 30,
+        angle: 0,
+        strokeColor: elementOptions.strokeColor,
+        backgroundColor: 'transparent',
+        fillStyle: 'solid',
+        strokeWidth: elementOptions.strokeWidth,
+        strokeStyle: 'solid',
+        roughness: 1,
+        opacity: 100,
+        roundness: 'round',
+        seed: Math.floor(Math.random() * 1000000),
+        text: '',
+        fontSize: elementOptions.fontSize,
+        fontFamily: elementOptions.fontFamily,
+        textAlign: elementOptions.textAlign,
+      };
+
+      setElements((prev) => {
+        const next = [...prev, newElement];
+        latestElementsRef.current = next;
+        return next;
+      });
+      setSelectedElementIds([newElement.id]);
+      setEditingElementId(newElement.id);
+      setEditingText('');
+
+      if (!isToolLocked) setTool('selection');
+    },
+    [elementOptions, isToolLocked, setElements, setSelectedElementIds, setTool]
+  );
+
+  // Commit text editing
+  const commitEditingText = useCallback(() => {
+    if (!editingElementId) return;
+
+    const updated = latestElementsRef.current.map((el) => {
+      if (el.id !== editingElementId) return el;
+      const text = editingText.trim();
+      if (!text && el.type === 'text') {
+        return { ...el, isDeleted: true };
+      }
+
+      // Measure text bounding box
+      const lines = text.split('\n');
+      const fontSize = el.fontSize || 20;
+      const lineHeight = fontSize * 1.35;
+      const height = Math.max(30, lines.length * lineHeight);
+
+      // Approximate width based on longest line
+      const maxLen = Math.max(...lines.map((l) => l.length), 1);
+      const width = Math.max(40, maxLen * fontSize * 0.65);
+
+      return {
+        ...el,
+        text,
+        width: el.type === 'stickynote' ? el.width : width,
+        height: el.type === 'stickynote' ? el.height : height,
+      };
+    });
+
+    latestElementsRef.current = updated;
+    setElements(updated);
+    pushHistory(updated.filter((el) => !el.isDeleted));
+    setEditingElementId(null);
+    setEditingText('');
+  }, [editingElementId, editingText, pushHistory, setElements]);
+
+  // Erase elements at point
+  const eraseAtPoint = useCallback(
+    (wx: number, wy: number, isTouch: boolean) => {
+      const threshold = (isTouch ? 24 : 16) / zoom;
+      let hasDeleted = false;
+      const updated = latestElementsRef.current.map((el) => {
+        if (el.isDeleted) return el;
+        if (isPointInElement(wx, wy, el, threshold)) {
+          hasDeleted = true;
+          return { ...el, isDeleted: true };
+        }
+        return el;
+      });
+
+      if (hasDeleted) {
+        latestElementsRef.current = updated;
+        setElements(updated);
+        setSelectedElementIds([]);
+      }
+    },
+    [setElements, setSelectedElementIds, zoom]
+  );
 
   // Pointer Down Handler
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    // If inline editing text, commit text
-    if (editingElementId) {
-      commitEditingText();
-      return;
-    }
+    onCanvasInteract?.();
 
     const canvas = canvasRef.current;
     if (!canvas) return;
-    canvas.setPointerCapture(e.pointerId);
 
     const rect = canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
     const { wx, wy } = screenToWorld(sx, sy);
 
+    const isTouch = e.pointerType === 'touch';
+    setIsTouchInput(isTouch);
+
+    // Track pointer for multi-touch gestures
+    activePointersRef.current.set(e.pointerId, {
+      sx,
+      sy,
+      pointerType: e.pointerType,
+    });
+
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch {
+      // Some browsers restrict capture on synthetic events
+    }
+
+    // Two-finger pinch-zoom & pan takes priority over any single-finger action
+    if (activePointersRef.current.size === 2) {
+      // Revert any in-progress single-finger draw/move/resize started moments ago
+      if (
+        actionMode === 'drawing' ||
+        actionMode === 'moving' ||
+        actionMode === 'resizing' ||
+        actionMode === 'rotating' ||
+        actionMode === 'selecting' ||
+        actionMode === 'erasing'
+      ) {
+        const reverted = initialElementsRef.current;
+        latestElementsRef.current = reverted;
+        setElements(reverted);
+        if (actionMode === 'drawing' || actionMode === 'selecting') {
+          setSelectedElementIds([]);
+        }
+      }
+
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].sx - pts[0].sx, pts[1].sy - pts[0].sy);
+      const midX = (pts[0].sx + pts[1].sx) / 2;
+      const midY = (pts[0].sy + pts[1].sy) / 2;
+      pinchStateRef.current = {
+        prevDist: dist,
+        prevMidX: midX,
+        prevMidY: midY,
+      };
+      setActionMode('pinch-pan');
+      setCursorStyle('grabbing');
+      return;
+    }
+
+    if (activePointersRef.current.size > 2) {
+      return;
+    }
+
+    // If inline editing text, commit text
+    if (editingElementId) {
+      commitEditingText();
+      return;
+    }
+
     startPointerRef.current = { wx, wy, sx, sy };
     currentPointerRef.current = { wx, wy, sx, sy };
-    initialElementsRef.current = JSON.parse(JSON.stringify(elements));
+    initialElementsRef.current = JSON.parse(JSON.stringify(latestElementsRef.current));
+
+    // Stylus / Palm Rejection mode: single-finger touch pans while pen draws
+    if (penOnlyMode && e.pointerType === 'touch') {
+      setActionMode('panning');
+      setCursorStyle('grabbing');
+      return;
+    }
 
     // Middle click or Space + Click or Hand tool -> Pan
     if (e.button === 1 || isSpacePressedRef.current || tool === 'hand') {
@@ -237,10 +476,46 @@ export const Canvas: React.FC<CanvasProps> = ({
 
     if (e.button !== 0) return; // Only primary button for tools
 
+    const hitThreshold = (isTouch ? 22 : 10) / zoom;
+
+    // Touch / Pen double-tap detection for inline text editing
+    if (e.pointerType !== 'mouse') {
+      const now = Date.now();
+      const prevTap = lastTapRef.current;
+      if (
+        prevTap &&
+        now - prevTap.time < 350 &&
+        Math.hypot(sx - prevTap.sx, sy - prevTap.sy) < 28
+      ) {
+        lastTapRef.current = null;
+        const textHit = [...latestElementsRef.current]
+          .reverse()
+          .find(
+            (el) =>
+              (el.type === 'text' || el.type === 'stickynote') &&
+              isPointInElement(wx, wy, el, hitThreshold)
+          );
+        if (textHit) {
+          setEditingElementId(textHit.id);
+          setEditingText(textHit.text || '');
+          setSelectedElementIds([textHit.id]);
+          setActionMode('none');
+          return;
+        }
+        if (tool === 'selection') {
+          startTextEditing(wx, wy);
+          setActionMode('none');
+          return;
+        }
+      } else {
+        lastTapRef.current = { time: now, sx, sy };
+      }
+    }
+
     // Eraser Tool
     if (tool === 'eraser') {
       setActionMode('erasing');
-      eraseAtPoint(wx, wy);
+      eraseAtPoint(wx, wy, isTouch);
       return;
     }
 
@@ -250,7 +525,14 @@ export const Canvas: React.FC<CanvasProps> = ({
       if (selectedElements.length > 0 && selectionBounds) {
         const isSingle = selectedElements.length === 1;
         const angle = isSingle ? selectedElements[0].angle : 0;
-        const handle = getTransformHandleAtPoint(wx, wy, selectionBounds, angle, zoom);
+        const handle = getTransformHandleAtPoint(
+          wx,
+          wy,
+          selectionBounds,
+          angle,
+          zoom,
+          isTouch
+        );
         if (handle) {
           if (handle === 'rot') {
             setActionMode('rotating');
@@ -263,7 +545,9 @@ export const Canvas: React.FC<CanvasProps> = ({
       }
 
       // 2. Check if clicked an element
-      const hitElement = [...elements].reverse().find((el) => isPointInElement(wx, wy, el));
+      const hitElement = [...latestElementsRef.current]
+        .reverse()
+        .find((el) => isPointInElement(wx, wy, el, hitThreshold));
 
       if (hitElement) {
         if (e.shiftKey) {
@@ -319,15 +603,17 @@ export const Canvas: React.FC<CanvasProps> = ({
         fontFamily: 'Virgil',
         textAlign: 'center',
       };
-      const updated = [...elements, newElement];
+      const updated = [...latestElementsRef.current, newElement];
+      latestElementsRef.current = updated;
       setElements(updated);
-      pushHistory(updated);
+      pushHistory(updated.filter((el) => !el.isDeleted));
       setSelectedElementIds([newElement.id]);
       if (!isToolLocked) setTool('selection');
       return;
     }
 
     // Shape Drawing Tool (rectangle, diamond, ellipse, arrow, line, freedraw)
+    const initialPressure = e.pointerType === 'pen' ? e.pressure || 0.5 : 0.5;
     const newElement: ExcalidrawElement = {
       id: `el_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       type: tool,
@@ -345,10 +631,15 @@ export const Canvas: React.FC<CanvasProps> = ({
       opacity: elementOptions.opacity,
       roundness: elementOptions.roundness,
       seed: Math.floor(Math.random() * 1000000),
-      points: tool === 'freedraw' ? [{ x: 0, y: 0, pressure: e.pressure || 0.5 }] : undefined,
+      points:
+        tool === 'freedraw' ? [{ x: 0, y: 0, pressure: initialPressure }] : undefined,
     };
 
-    setElements((prev) => [...prev, newElement]);
+    setElements((prev) => {
+      const next = [...prev, newElement];
+      latestElementsRef.current = next;
+      return next;
+    });
     setSelectedElementIds([newElement.id]);
     setActionMode('drawing');
   };
@@ -361,8 +652,55 @@ export const Canvas: React.FC<CanvasProps> = ({
     const rect = canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
-    const { wx, wy } = screenToWorld(sx, sy);
 
+    // Update tracked pointer coordinates
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, {
+        sx,
+        sy,
+        pointerType: e.pointerType,
+      });
+    }
+
+    // Multi-touch Pinch-Zoom & Two-Finger Pan
+    if (actionMode === 'pinch-pan' && activePointersRef.current.size >= 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].sx - pts[0].sx, pts[1].sy - pts[0].sy);
+      const midX = (pts[0].sx + pts[1].sx) / 2;
+      const midY = (pts[0].sy + pts[1].sy) / 2;
+
+      const prev = pinchStateRef.current;
+      if (prev) {
+        const currentZoom = zoomRef.current;
+        const currentPan = panRef.current;
+        const scaleFactor = prev.prevDist > 10 ? dist / prev.prevDist : 1;
+        const nextZoom = Math.min(Math.max(0.1, currentZoom * scaleFactor), 5);
+
+        // World point under previous pinch center
+        const wxCenter = (prev.prevMidX - currentPan.x) / currentZoom;
+        const wyCenter = (prev.prevMidY - currentPan.y) / currentZoom;
+
+        // Keep world center anchored at new midpoint (handles simultaneous zoom + pan!)
+        const nextPan = {
+          x: midX - wxCenter * nextZoom,
+          y: midY - wyCenter * nextZoom,
+        };
+
+        zoomRef.current = nextZoom;
+        panRef.current = nextPan;
+        setZoom(nextZoom);
+        setPan(nextPan);
+      }
+
+      pinchStateRef.current = {
+        prevDist: dist,
+        prevMidX: midX,
+        prevMidY: midY,
+      };
+      return;
+    }
+
+    const { wx, wy } = screenToWorld(sx, sy);
     currentPointerRef.current = { wx, wy, sx, sy };
     const { wx: startWX, wy: startWY } = startPointerRef.current;
 
@@ -378,13 +716,17 @@ export const Canvas: React.FC<CanvasProps> = ({
       const dy = sy - startPointerRef.current.sy;
       startPointerRef.current.sx = sx;
       startPointerRef.current.sy = sy;
-      setPan((prev) => ({ x: prev.x + dx, y: prev.y + dy }));
+      setPan((prev) => {
+        const next = { x: prev.x + dx, y: prev.y + dy };
+        panRef.current = next;
+        return next;
+      });
       return;
     }
 
     // Erasing
     if (actionMode === 'erasing') {
-      eraseAtPoint(wx, wy);
+      eraseAtPoint(wx, wy, e.pointerType === 'touch');
       return;
     }
 
@@ -393,17 +735,32 @@ export const Canvas: React.FC<CanvasProps> = ({
       const activeId = selectedElementIds[0];
       if (!activeId) return;
 
-      setElements((prev) =>
-        prev.map((el) => {
+      // Capture high-frequency coalesced stylus/touch events for smooth curves
+      const coalesced =
+        e.nativeEvent.getCoalescedEvents?.().length
+          ? e.nativeEvent.getCoalescedEvents()
+          : [e.nativeEvent];
+
+      setElements((prev) => {
+        const next = prev.map((el) => {
           if (el.id !== activeId) return el;
 
           if (el.type === 'freedraw') {
-            const relX = wx - el.x;
-            const relY = wy - el.y;
             const pts = el.points || [];
+            const added = coalesced.map((ev) => {
+              const cx = ev.clientX - rect.left;
+              const cy = ev.clientY - rect.top;
+              const worldPt = screenToWorld(cx, cy);
+              const pressure = ev.pointerType === 'pen' ? ev.pressure || 0.5 : 0.5;
+              return {
+                x: worldPt.wx - el.x,
+                y: worldPt.wy - el.y,
+                pressure,
+              };
+            });
             return {
               ...el,
-              points: [...pts, { x: relX, y: relY, pressure: e.pressure || 0.5 }],
+              points: [...pts, ...added],
             };
           }
 
@@ -411,7 +768,10 @@ export const Canvas: React.FC<CanvasProps> = ({
           let h = wy - startWY;
 
           // Square / Circle constraint with Shift
-          if (e.shiftKey && (el.type === 'rectangle' || el.type === 'ellipse' || el.type === 'diamond')) {
+          if (
+            e.shiftKey &&
+            (el.type === 'rectangle' || el.type === 'ellipse' || el.type === 'diamond')
+          ) {
             const max = Math.max(Math.abs(w), Math.abs(h));
             w = (w < 0 ? -1 : 1) * max;
             h = (h < 0 ? -1 : 1) * max;
@@ -422,8 +782,10 @@ export const Canvas: React.FC<CanvasProps> = ({
             width: w,
             height: h,
           };
-        })
-      );
+        });
+        latestElementsRef.current = next;
+        return next;
+      });
       return;
     }
 
@@ -432,8 +794,8 @@ export const Canvas: React.FC<CanvasProps> = ({
       const dx = wx - startWX;
       const dy = wy - startWY;
 
-      setElements((prev) =>
-        prev.map((el) => {
+      setElements((prev) => {
+        const next = prev.map((el) => {
           if (!selectedElementIds.includes(el.id)) return el;
           const initial = initialElementsRef.current.find((item) => item.id === el.id);
           if (!initial) return el;
@@ -442,8 +804,10 @@ export const Canvas: React.FC<CanvasProps> = ({
             x: initial.x + dx,
             y: initial.y + dy,
           };
-        })
-      );
+        });
+        latestElementsRef.current = next;
+        return next;
+      });
       return;
     }
 
@@ -465,12 +829,14 @@ export const Canvas: React.FC<CanvasProps> = ({
         angle = Math.round(angle / snap) * snap;
       }
 
-      setElements((prev) =>
-        prev.map((el) => {
+      setElements((prev) => {
+        const next = prev.map((el) => {
           if (!selectedElementIds.includes(el.id)) return el;
           return { ...el, angle };
-        })
-      );
+        });
+        latestElementsRef.current = next;
+        return next;
+      });
       return;
     }
 
@@ -483,7 +849,7 @@ export const Canvas: React.FC<CanvasProps> = ({
         maxY: Math.max(startWY, wy),
       };
 
-      const matchingIds = elements
+      const matchingIds = latestElementsRef.current
         .filter((el) => isElementInBox(el, box))
         .map((el) => el.id);
 
@@ -492,38 +858,91 @@ export const Canvas: React.FC<CanvasProps> = ({
   };
 
   // Pointer Up Handler
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    const canvas = canvasRef.current;
+    if (canvas) {
+      try {
+        if (canvas.hasPointerCapture(e.pointerId)) {
+          canvas.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
+    if (actionMode === 'pinch-pan') {
+      if (activePointersRef.current.size < 2) {
+        pinchStateRef.current = null;
+      }
+      if (activePointersRef.current.size === 0) {
+        setActionMode('none');
+        setCursorStyle(tool === 'hand' ? 'grab' : 'default');
+      }
+      return;
+    }
+
     if (actionMode === 'none') return;
 
-    // Normalizing drawn elements (if drawn from bottom-right to top-left)
+    let finalElements = latestElementsRef.current;
+
+    // Normalizing drawn elements (if drawn from bottom-right to top-left, or freedraw bounds)
     if (actionMode === 'drawing') {
       const activeId = selectedElementIds[0];
       if (activeId) {
-        setElements((prev) =>
-          prev.map((el) => {
-            if (el.id !== activeId) return el;
-            if (el.type === 'freedraw') {
-              // Bound freedraw points
-              const pts = el.points || [];
-              if (pts.length <= 1) return { ...el, isDeleted: true };
-              return el;
-            }
-            if (Math.abs(el.width) < 4 && Math.abs(el.height) < 4) {
-              return { ...el, isDeleted: true };
-            }
+        finalElements = finalElements.map((el) => {
+          if (el.id !== activeId) return el;
+          if (el.type === 'freedraw') {
+            const pts = el.points || [];
+            if (pts.length <= 1) return { ...el, isDeleted: true };
 
-            let { x, y, width, height } = el;
-            if (width < 0 && el.type !== 'line' && el.type !== 'arrow') {
-              x += width;
-              width = Math.abs(width);
+            let minX = Infinity;
+            let minY = Infinity;
+            let maxX = -Infinity;
+            let maxY = -Infinity;
+            for (const p of pts) {
+              if (p.x < minX) minX = p.x;
+              if (p.y < minY) minY = p.y;
+              if (p.x > maxX) maxX = p.x;
+              if (p.y > maxY) maxY = p.y;
             }
-            if (height < 0 && el.type !== 'line' && el.type !== 'arrow') {
-              y += height;
-              height = Math.abs(height);
-            }
-            return { ...el, x, y, width, height };
-          })
-        );
+            const normalizedPts = pts.map((p) => ({
+              ...p,
+              x: p.x - minX,
+              y: p.y - minY,
+            }));
+            return {
+              ...el,
+              x: el.x + minX,
+              y: el.y + minY,
+              width: Math.max(2, maxX - minX),
+              height: Math.max(2, maxY - minY),
+              points: normalizedPts,
+            };
+          }
+          if (Math.abs(el.width) < 4 && Math.abs(el.height) < 4) {
+            return { ...el, isDeleted: true };
+          }
+
+          let { x, y, width, height } = el;
+          if (width < 0 && el.type !== 'line' && el.type !== 'arrow') {
+            x += width;
+            width = Math.abs(width);
+          }
+          if (height < 0 && el.type !== 'line' && el.type !== 'arrow') {
+            y += height;
+            height = Math.abs(height);
+          }
+          return { ...el, x, y, width, height };
+        });
+
+        latestElementsRef.current = finalElements;
+        setElements(finalElements);
+
+        const activeDrawn = finalElements.find((el) => el.id === activeId);
+        if (activeDrawn?.isDeleted) {
+          setSelectedElementIds([]);
+        }
 
         if (!isToolLocked) {
           setTool('selection');
@@ -531,12 +950,39 @@ export const Canvas: React.FC<CanvasProps> = ({
       }
     }
 
-    // Push action to history
-    pushHistory(elements.filter((el) => !el.isDeleted));
+    // Push action to history only when elements were potentially mutated
+    if (
+      actionMode === 'drawing' ||
+      actionMode === 'moving' ||
+      actionMode === 'resizing' ||
+      actionMode === 'rotating' ||
+      actionMode === 'erasing'
+    ) {
+      pushHistory(finalElements.filter((el) => !el.isDeleted));
+    }
 
     setActionMode('none');
     setActiveHandle(null);
     setCursorStyle(tool === 'hand' ? 'grab' : 'default');
+  };
+
+  // Pointer Cancel Handler (e.g. OS palm rejection / edge swipe interruption)
+  const handlePointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) {
+      pinchStateRef.current = null;
+    }
+    if (activePointersRef.current.size === 0 && actionMode !== 'none') {
+      if (actionMode === 'drawing') {
+        const reverted = initialElementsRef.current;
+        latestElementsRef.current = reverted;
+        setElements(reverted);
+        setSelectedElementIds([]);
+      }
+      setActionMode('none');
+      setActiveHandle(null);
+      setCursorStyle(tool === 'hand' ? 'grab' : 'default');
+    }
   };
 
   // Resize calculation
@@ -569,8 +1015,8 @@ export const Canvas: React.FC<CanvasProps> = ({
     const scaleX = newWidth / (initialBounds.width || 1);
     const scaleY = newHeight / (initialBounds.height || 1);
 
-    setElements((prev) =>
-      prev.map((el) => {
+    setElements((prev) => {
+      const next = prev.map((el) => {
         if (!selectedElementIds.includes(el.id)) return el;
         const orig = initial.find((item) => item.id === el.id);
         if (!orig) return el;
@@ -584,28 +1030,19 @@ export const Canvas: React.FC<CanvasProps> = ({
           y: newMinY + relY * scaleY,
           width: orig.width * scaleX,
           height: orig.height * scaleY,
+          points:
+            orig.type === 'freedraw' && orig.points
+              ? orig.points.map((p) => ({
+                  ...p,
+                  x: p.x * scaleX,
+                  y: p.y * scaleY,
+                }))
+              : orig.points,
         };
-      })
-    );
-  };
-
-  // Erase elements at point
-  const eraseAtPoint = (wx: number, wy: number) => {
-    const threshold = 16 / zoom;
-    let hasDeleted = false;
-    const updated = elements.map((el) => {
-      if (el.isDeleted) return el;
-      if (isPointInElement(wx, wy, el, threshold)) {
-        hasDeleted = true;
-        return { ...el, isDeleted: true };
-      }
-      return el;
+      });
+      latestElementsRef.current = next;
+      return next;
     });
-
-    if (hasDeleted) {
-      setElements(updated);
-      setSelectedElementIds([]);
-    }
   };
 
   // Update hover cursor
@@ -626,7 +1063,14 @@ export const Canvas: React.FC<CanvasProps> = ({
     if (selectedElements.length > 0 && selectionBounds) {
       const isSingle = selectedElements.length === 1;
       const angle = isSingle ? selectedElements[0].angle : 0;
-      const handle = getTransformHandleAtPoint(wx, wy, selectionBounds, angle, zoom);
+      const handle = getTransformHandleAtPoint(
+        wx,
+        wy,
+        selectionBounds,
+        angle,
+        zoom,
+        isTouchInput
+      );
       if (handle) {
         if (handle === 'rot') {
           setCursorStyle('grab');
@@ -651,7 +1095,9 @@ export const Canvas: React.FC<CanvasProps> = ({
       }
     }
 
-    const hit = [...elements].reverse().find((el) => isPointInElement(wx, wy, el));
+    const hit = [...latestElementsRef.current]
+      .reverse()
+      .find((el) => isPointInElement(wx, wy, el, (isTouchInput ? 22 : 10) / zoom));
     if (hit) {
       setCursorStyle('move');
     } else {
@@ -659,40 +1105,7 @@ export const Canvas: React.FC<CanvasProps> = ({
     }
   };
 
-  // Start inline text editing
-  const startTextEditing = (wx: number, wy: number) => {
-    const newElement: ExcalidrawElement = {
-      id: `el_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      type: 'text',
-      x: wx,
-      y: wy,
-      width: 120,
-      height: 30,
-      angle: 0,
-      strokeColor: elementOptions.strokeColor,
-      backgroundColor: 'transparent',
-      fillStyle: 'solid',
-      strokeWidth: elementOptions.strokeWidth,
-      strokeStyle: 'solid',
-      roughness: 1,
-      opacity: 100,
-      roundness: 'round',
-      seed: Math.floor(Math.random() * 1000000),
-      text: '',
-      fontSize: elementOptions.fontSize,
-      fontFamily: elementOptions.fontFamily,
-      textAlign: elementOptions.textAlign,
-    };
-
-    setElements((prev) => [...prev, newElement]);
-    setSelectedElementIds([newElement.id]);
-    setEditingElementId(newElement.id);
-    setEditingText('');
-
-    if (!isToolLocked) setTool('selection');
-  };
-
-  // Double click to edit existing text or sticky note
+  // Double click to edit existing text or sticky note (desktop)
   const handleDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -701,7 +1114,7 @@ export const Canvas: React.FC<CanvasProps> = ({
     const sy = e.clientY - rect.top;
     const { wx, wy } = screenToWorld(sx, sy);
 
-    const hit = [...elements]
+    const hit = [...latestElementsRef.current]
       .reverse()
       .find(
         (el) =>
@@ -713,43 +1126,9 @@ export const Canvas: React.FC<CanvasProps> = ({
       setEditingElementId(hit.id);
       setEditingText(hit.text || '');
       setSelectedElementIds([hit.id]);
+    } else if (tool === 'selection') {
+      startTextEditing(wx, wy);
     }
-  };
-
-  // Commit text editing
-  const commitEditingText = () => {
-    if (!editingElementId) return;
-
-    setElements((prev) =>
-      prev.map((el) => {
-        if (el.id !== editingElementId) return el;
-        const text = editingText.trim();
-        if (!text && el.type === 'text') {
-          return { ...el, isDeleted: true };
-        }
-
-        // Measure text bounding box
-        const lines = text.split('\n');
-        const fontSize = el.fontSize || 20;
-        const lineHeight = fontSize * 1.35;
-        const height = Math.max(30, lines.length * lineHeight);
-
-        // Approximate width based on longest line
-        const maxLen = Math.max(...lines.map((l) => l.length), 1);
-        const width = Math.max(40, maxLen * fontSize * 0.65);
-
-        return {
-          ...el,
-          text,
-          width: el.type === 'stickynote' ? el.width : width,
-          height: el.type === 'stickynote' ? el.height : height,
-        };
-      })
-    );
-
-    pushHistory(elements.filter((el) => !el.isDeleted));
-    setEditingElementId(null);
-    setEditingText('');
   };
 
   // Wheel Handler (Pinch Zoom & Scroll Pan)
@@ -771,17 +1150,24 @@ export const Canvas: React.FC<CanvasProps> = ({
       const wx = (sx - pan.x) / zoom;
       const wy = (sy - pan.y) / zoom;
 
-      setPan({
+      const nextPan = {
         x: sx - wx * newZoom,
         y: sy - wy * newZoom,
-      });
+      };
+      zoomRef.current = newZoom;
+      panRef.current = nextPan;
+      setPan(nextPan);
       setZoom(newZoom);
     } else {
       // Pan canvas
-      setPan((prev) => ({
-        x: prev.x - e.deltaX,
-        y: prev.y - e.deltaY,
-      }));
+      setPan((prev) => {
+        const next = {
+          x: prev.x - e.deltaX,
+          y: prev.y - e.deltaY,
+        };
+        panRef.current = next;
+        return next;
+      });
     }
   };
 
@@ -818,7 +1204,7 @@ export const Canvas: React.FC<CanvasProps> = ({
   return (
     <div
       ref={containerRef}
-      className="relative w-screen h-screen overflow-hidden select-none"
+      className="relative w-screen h-dvh overflow-hidden select-none"
       style={{ cursor: cursorStyle }}
     >
       <canvas
@@ -826,6 +1212,8 @@ export const Canvas: React.FC<CanvasProps> = ({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onContextMenu={(e) => e.preventDefault()}
         onDoubleClick={handleDoubleClick}
         onWheel={handleWheel}
         className="block touch-none"
@@ -837,6 +1225,7 @@ export const Canvas: React.FC<CanvasProps> = ({
           ref={textareaRef}
           value={editingText}
           onChange={(e) => setEditingText(e.target.value)}
+          onPointerDown={(e) => e.stopPropagation()}
           onKeyDown={(e) => {
             if (e.key === 'Escape') {
               commitEditingText();

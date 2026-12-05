@@ -139,6 +139,9 @@ export function renderElement(
 
     case 'freedraw': {
       if (element.points && element.points.length > 0) {
+        const hasRealPressure = element.points.some(
+          (p) => p.pressure !== undefined && p.pressure !== 0.5 && p.pressure > 0
+        );
         const strokePoints = element.points.map((p) => [
           element.x + p.x,
           element.y + p.y,
@@ -149,6 +152,7 @@ export function renderElement(
           thinning: 0.5,
           smoothing: 0.6,
           streamline: 0.5,
+          simulatePressure: !hasRealPressure,
         });
         const pathData = getSvgPathFromStroke(stroke);
         if (pathData) {
@@ -222,7 +226,8 @@ export function renderSelectionBox(
   ctx: CanvasRenderingContext2D,
   bounds: SelectionBounds,
   _isSingleElement: boolean,
-  angle: number = 0
+  angle: number = 0,
+  isTouch: boolean = false
 ) {
   ctx.save();
 
@@ -248,8 +253,8 @@ export function renderSelectionBox(
   ctx.strokeRect(x, y, w, h);
   ctx.setLineDash([]);
 
-  // Draw handles
-  const handleSize = 8;
+  // Draw handles (larger on coarse/touch pointers)
+  const handleSize = isTouch ? 11 : 8;
   const halfHandle = handleSize / 2;
 
   const handlePositions: { [key in TransformHandleType]?: [number, number] } = {
